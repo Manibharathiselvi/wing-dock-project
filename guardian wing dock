@@ -1,0 +1,122 @@
+import time
+import math
+from typing import List
+
+# --- classifier + helpers (same logic as before) ---
+def classify_frame(sensor_data: List[float]) -> int:
+    """Return code 0..5 for the 6 actions."""
+    accel_stable_thresh = 0.6
+    accel_thresh = 1.5
+    tilt_micro = 2.0
+    tilt_warn = 5.0
+    tilt_lock = 8.0
+    wind_thresh = 3.0
+    recalib_accelZ_dev = 0.5
+    gyro_drift_thresh = 2.5
+
+    accelX, accelY, accelZ = sensor_data[0], sensor_data[1], sensor_data[2]
+    gyroX, gyroY, gyroZ = sensor_data[3], sensor_data[4], sensor_data[5]
+    wind_pressure = sensor_data[6]
+    tilt = sensor_data[7]
+
+    gyro_mag = math.sqrt(gyroX**2 + gyroY**2 + gyroZ**2)
+    lateral_accel = max(abs(accelX), abs(accelY))
+
+    # 1) severe -> lock
+    if abs(wind_pressure) > wind_thresh or abs(tilt) > tilt_lock:
+        return 5  # lock_and_alert
+
+    # 2) recalibrate
+    if abs(accelZ - 9.8) > recalib_accelZ_dev or gyro_mag > gyro_drift_thresh:
+        return 4  # auto_recalibrate
+
+    # 3) align
+    if abs(tilt) > tilt_warn:
+        return 3  # align
+
+    # 4) stabilize
+    if lateral_accel > accel_thresh:
+        return 2  # stabilize
+
+    # 5) micro adjust
+    if lateral_accel > accel_stable_thresh or abs(tilt) > tilt_micro:
+        return 1  # micro_adjust
+
+    # 6) stable
+    return 0  # do_nothing
+
+def decide_action(prediction: int) -> str:
+    actions = {
+        0: "do_nothing",
+        1: "micro_adjust",
+        2: "stabilize",
+        3: "align",
+        4: "auto_recalibrate",
+        5: "lock_and_alert"
+    }
+    return actions.get(prediction, "do_nothing")
+
+def actuator_control(action: str) -> None:
+    if action == "lock_and_alert":
+        print("[Actuator] Locking frame mechanism and triggering alert sequence!")
+    elif action == "auto_recalibrate":
+        print("[Actuator] Pausing active corrections and auto-recalibrating sensors...")
+        time.sleep(0.5)
+        print("[Actuator] Recalibration complete.")
+    elif action == "align":
+        print("[Actuator] Performing stronger alignment correction (servo reposition).")
+    elif action == "stabilize":
+        print("[Actuator] Expanding dampers/wings and applying stabilization bursts.")
+    elif action == "micro_adjust":
+        print("[Actuator] Micro-adjustment: minor actuator movement to fine-tune position.")
+    elif action == "do_nothing":
+        print("[Actuator] Frame stable. No action needed.")
+    else:
+        print(f"[Actuator] Unknown action: {action}")
+
+def send_command_to_cloud(sensor_data: List[float], action: str) -> None:
+    payload = {
+        "accelX": round(sensor_data[0], 3),
+        "accelY": round(sensor_data[1], 3),
+        "accelZ": round(sensor_data[2], 3),
+        "gyro_mag": round(math.sqrt(sensor_data[3]**2 + sensor_data[4]**2 + sensor_data[5]**2), 3),
+        "wind": round(sensor_data[6], 3),
+        "tilt": round(sensor_data[7], 3),
+        "action": action,
+        "timestamp": round(time.time(), 3)
+    }
+    print(f"[Cloud] Log: {payload}")
+
+def user_alert(action: str) -> None:
+    if action in {"lock_and_alert", "align", "stabilize", "auto_recalibrate", "micro_adjust"}:
+        print(f"[User App] Notification: {action.replace('_', ' ').title()} executed.")
+
+# --- Predefined sensor cases to trigger each action ---
+# Format for each entry: (label, [accelX, accelY, accelZ, gyroX, gyroY, gyroZ, wind, tilt])
+PRESET_CASES = [
+    ("do_nothing",       [0.02, -0.03, 9.79, 0.5, 0.3, 0.2, 0.4, 0.1]),   # stable
+    ("micro_adjust",     [0.7, -0.2, 9.85, 0.4, 0.3, 0.1, 0.5, 1.7]),    # tiny motion/tilt
+    ("stabilize",        [1.9, 0.3, 9.81, 0.9, 0.8, 0.7, 1.2, 3.0]),     # strong lateral accel
+    ("align",            [0.3, 0.2, 9.7, 0.5, 0.4, 0.3, 1.0, 6.4]),      # moderate tilt
+    ("auto_recalibrate", [0.1, -0.1, 8.9, 2.9, 3.1, 2.7, 1.0, 0.5]),     # accelZ off and high gyro -> recalib
+    ("lock_and_alert",   [0.5, -0.4, 9.2, 1.2, 0.9, 1.4, 4.8, 9.1])      # high wind & extreme tilt -> lock
+]
+
+def run_presets(cases: List[List[float]], pause: float = 1.0) -> None:
+    print("=== Smart Photo Frame System — Preset Demo (all actions) ===")
+    print("-" * 70)
+    for label, sensor_data in cases:
+        rounded = [round(x, 3) for x in sensor_data]
+        print(f"[SENSOR] Readings: {rounded}")
+        code = classify_frame(sensor_data)
+        action = decide_action(code)
+        print(f"[AI] Prediction code: {code}, Action: {action}")
+        actuator_control(action)
+        send_command_to_cloud(sensor_data, action)
+        user_alert(action)
+        print("-" * 70)
+        time.sleep(pause)
+
+if __name__ == "__main__":
+    # Run each preset once with a short pause between them.
+    run_presets(PRESET_CASES, pause=0.8)
